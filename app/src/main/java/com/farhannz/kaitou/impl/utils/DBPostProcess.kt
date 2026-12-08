@@ -7,8 +7,10 @@ import clipper2.core.Point64
 import clipper2.offset.ClipperOffset
 import clipper2.offset.EndType
 import clipper2.offset.JoinType
-import com.farhannz.kaitou.data.models.DetectionResult
-import com.farhannz.kaitou.data.models.GroupedResult
+import com.farhannz.kaitou.domain.DetectionResult as DomainDetectionResult
+import com.farhannz.kaitou.domain.Group
+import com.farhannz.kaitou.domain.GroupedResult as DomainGroupedResult
+import com.farhannz.kaitou.domain.Point as DomainPoint
 import com.farhannz.kaitou.helpers.Logger
 import org.opencv.core.Core
 import org.opencv.core.CvType
@@ -137,7 +139,7 @@ class DBPostProcess(
         }
     }
 
-    fun process(pred: Mat, useDilation: Boolean, resizedInfo: DoubleArray): GroupedResult {
+    fun process(pred: Mat, useDilation: Boolean, resizedInfo: DoubleArray): DomainGroupedResult {
         val (srcW, srcH, scale, padX, padY) = resizedInfo
 
 //        logger.DEBUG("Original size (WxH) - $srcW x $srcH")
@@ -174,16 +176,26 @@ class DBPostProcess(
             restoreBoxToOriginal(it, scale.toFloat(), padX.toFloat(), padY.toFloat())
         }
 
-        val result = DetectionResult(restored, boxes.scores)
-        if (groupedBoxes) {
-            val grouped = groupOverlappingBoxes(restored)
-//            grouped.forEachIndexed { index, box ->
-//                logger.DEBUG("Grouped $index")
-//                logger.DEBUG(box.joinToString(","))
-//            }
-            return GroupedResult(result, grouped)
+        val result = RawDetection(restored, boxes.scores)
+
+        // Single conversion boundary: OpenCV Double points → domain Float points.
+        val domainDetections = DomainDetectionResult(
+            boxes = result.boxes.map { box ->
+                box.map { pt -> DomainPoint(pt.x.toFloat(), pt.y.toFloat()) }
+            },
+            scores = result.scores.map { it.toFloat() }
+        )
+        val domainGrouped = if (groupedBoxes) {
+            groupOverlappingBoxes(restored).map { (region, indices) ->
+                Group(
+                    region = region.map { pt -> DomainPoint(pt.x.toFloat(), pt.y.toFloat()) },
+                    memberBoxIndices = indices
+                )
+            }
+        } else {
+            emptyList()
         }
-        return GroupedResult(result, emptyList())
+        return DomainGroupedResult(domainDetections, domainGrouped)
     }
 
     private fun polygonsFromBitmap(
@@ -191,7 +203,7 @@ class DBPostProcess(
         bitmap: Mat,
         destWidth: Double,
         destHeight: Double
-    ): DetectionResult {
+    ): RawDetection {
         val height = bitmap.rows()
         val width = bitmap.cols()
         val widthScale = destWidth / width
@@ -239,7 +251,7 @@ class DBPostProcess(
             boxes.add(scaledBox)
             scores.add(score)
         }
-        return DetectionResult(boxes, scores)
+        return RawDetection(boxes, scores)
     }
 
     private fun boxesFromBitmap(
@@ -247,7 +259,7 @@ class DBPostProcess(
         bitmap: Mat,
         destWidth: Double,
         destHeight: Double
-    ): DetectionResult {
+    ): RawDetection {
         val height = bitmap.rows()
         val width = bitmap.cols()
         val widthScale = destWidth / width
@@ -291,7 +303,7 @@ class DBPostProcess(
             scores.add(score)
         }
 
-        return DetectionResult(boxes, scores)
+        return RawDetection(boxes, scores)
     }
 
     private fun unclip(points: List<Point>): List<List<Point>> {
@@ -389,3 +401,7 @@ class DBPostProcess(
         return score
     }
 }
+
+// Internal detection output (OpenCV Double points), converted to domain
+// types exactly once at the process() boundary.
+private data class RawDetection(val boxes: List<List<Point>>, val scores: List<Double>)

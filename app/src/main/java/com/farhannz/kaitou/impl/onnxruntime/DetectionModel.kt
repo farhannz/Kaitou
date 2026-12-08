@@ -3,12 +3,8 @@ package com.farhannz.kaitou.impl.onnxruntime
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
-import com.farhannz.kaitou.domain.DetectionResult
-import com.farhannz.kaitou.domain.Group
 import com.farhannz.kaitou.domain.GroupedResult
 import com.farhannz.kaitou.domain.OnnxModel
-import com.farhannz.kaitou.domain.Point as DomainPoint
-import org.opencv.core.Point as CvPoint
 import com.farhannz.kaitou.helpers.Logger
 import com.farhannz.kaitou.impl.utils.DBPostProcess
 import org.opencv.core.Core
@@ -172,27 +168,12 @@ class DetectionModel(private val modelPath: String) : OnnxModel<Mat, GroupedResu
         val postprocessed = postprocess.process(resultMat, true, resizedInfo)
         val postMs = ms(t)
 
-        // Convert from data.models.GroupedResult to domain.GroupedResult
-        val domainDetections = DetectionResult(
-            boxes = postprocessed.detections.boxes.map { box ->
-                box.map { pt -> DomainPoint(pt.x.toFloat(), pt.y.toFloat()) }
-            },
-            scores = postprocessed.detections.scores.map { it.toFloat() }
-        )
-
-        val domainGrouped = postprocessed.grouped.map { (region, indices) ->
-            Group(
-                region = region.map { pt -> DomainPoint(pt.x.toFloat(), pt.y.toFloat()) },
-                memberBoxIndices = indices
-            )
-        }
         val totalMs = ms(start)
-        val size = domainDetections.boxes.size
         logger.INFO(
             "[latency] det: letterbox=$letterboxMs toCHW=$toChwMs infer=$inferMs " +
-                    "post=$postMs | total=$totalMs (nBoxes=$size)"
+                    "post=$postMs | total=$totalMs (nBoxes=${postprocessed.detections.boxes.size})"
         )
-        return GroupedResult(domainDetections, domainGrouped)
+        return postprocessed
     }
 
     override fun close() {

@@ -41,17 +41,16 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import com.farhannz.kaitou.OcrEngineProvider
 import com.farhannz.kaitou.data.models.*
+import com.farhannz.kaitou.domain.GroupedResult
 import com.farhannz.kaitou.domain.OcrResult
 import com.farhannz.kaitou.helpers.Logger
 import com.farhannz.kaitou.helpers.TokenHelper
 import com.farhannz.kaitou.impl.JMDict
 import com.farhannz.kaitou.presentation.ocr.PopupViewModel
 import com.farhannz.kaitou.presentation.utils.ImageTransform
-import com.farhannz.kaitou.presentation.utils.toCurrentImpl
 import com.farhannz.kaitou.presentation.utils.toRawImage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.farhannz.kaitou.domain.Point as DomainPoint
 
 const val LOG_TAG = "UI.Components"
 val logger = Logger(LOG_TAG)
@@ -177,9 +176,9 @@ fun WordPolygonsOverlay(
     val texts = remember { mutableListOf<String>() }
     val results = remember { mutableListOf<List<List<Float>>>() }
 
-    grouped.grouped.forEachIndexed { idx, box ->
+    grouped.grouped.forEachIndexed { idx, group ->
         texts.add("placeholder_$idx")
-        results.add(box.first.map { listOf(it.x.toFloat(), it.y.toFloat()) })
+        results.add(group.region.map { listOf(it.x, it.y) })
     }
 
     val wordsWithPolys = texts.zip(results)
@@ -225,7 +224,7 @@ fun WordPolygonsOverlay(
                             if (tappedIndex.intValue != -1 && !showPopup) {
                                 selectedIndices.clear()
                                 logger.DEBUG("$offset - $tappedIndex")
-                                selectedIndices.addAll(grouped.grouped[tappedIndex.intValue].second)
+                                selectedIndices.addAll(grouped.grouped[tappedIndex.intValue].memberBoxIndices)
                                 showPopup = true
                             } else {
                                 selectedIndices.clear()
@@ -261,13 +260,8 @@ fun WordPolygonsOverlay(
                                 withContext(Dispatchers.Default) {
                                     val engine = OcrEngineProvider.awaitReady().textRecognizer
                                     val raw = originalImage.toRawImage()
-                                    val domainBoxes = grouped.detections.boxes.map { box ->
-                                        box.map {
-                                            DomainPoint(it.x.toFloat(), it.y.toFloat())
-                                        }
-                                    }
                                     selectedWord =
-                                        engine.recognize(raw, domainBoxes, selectedIndices)
+                                        engine.recognize(raw, grouped.detections.boxes, selectedIndices)
                                             .joinToString("") { it.text }
                                     logger.DEBUG(selectedWord)
                                     val tokens = TokenHelper.tokenizeWithPOS(selectedWord)
@@ -331,7 +325,7 @@ fun OCRScreen(onClicked: () -> Unit, inputImage: Bitmap) {
                         val dets = engine.infer(inputImage.toRawImage())
                         when (dets) {
                             is OcrResult.Detection -> {
-                                groupedResult.add(dets.det.toCurrentImpl())
+                                groupedResult.add(dets.det)
                                 ocrState = OCRUIState.Done
                             }
 
