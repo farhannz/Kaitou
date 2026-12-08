@@ -37,6 +37,9 @@ class ConsentRequestActivity : ComponentActivity() {
             ContextCompat.startForegroundService(this, intent)
         } else {
             Toast.makeText(this, "Screen capture permission denied", Toast.LENGTH_SHORT).show()
+            // Tell OverlayService to hand the bubble back right away instead of
+            // waiting out its capture timeout.
+            sendBroadcast(Intent("CAPTURE_CONSENT_DENIED"))
         }
         finish()
     }

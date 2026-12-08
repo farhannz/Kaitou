@@ -6,11 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.PixelFormat
-import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
 import android.view.WindowManager
-import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -18,6 +16,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.ViewModelStore
@@ -34,10 +33,13 @@ import com.farhannz.kaitou.impl.ScreenshotStore
 import com.farhannz.kaitou.presentation.components.FloatingButton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 
 typealias ComposableContent = @Composable () -> Unit
@@ -52,6 +54,7 @@ class OverlayService() : Service(), SavedStateRegistryOwner {
     private val isButtonVisibleState = mutableStateOf(true)
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var captureJob: Job? = null
 
 
     private var currentX = 0
@@ -62,7 +65,10 @@ class OverlayService() : Service(), SavedStateRegistryOwner {
         get() = lifecycleRegistry
 
     companion object {
-        const val OVERLAY_NOTIFICATION_ID = 1770
+        const val OVERLAY_NOTIFICATION_ID = NotificationHelper.OVERLAY_NOTIFICATION_ID
+
+        /** Long enough for a consent dialog, short enough to not strand the bubble. */
+        private const val CAPTURE_TIMEOUT_MS = 60_000L
 
         /** Observed by the landing page; same process, so a Compose state is enough. */
         val isRunning = mutableStateOf(false)
@@ -77,6 +83,12 @@ class OverlayService() : Service(), SavedStateRegistryOwner {
                 }
 
                 "OVERLAY_DISMISSED" -> removeOverlay()
+
+                "CAPTURE_CONSENT_DENIED" -> {
+                    logger.INFO("Capture consent denied, restoring bubble")
+                    captureJob?.cancel()
+                    removeOverlay()
+                }
             }
         }
     }
@@ -101,47 +113,51 @@ class OverlayService() : Service(), SavedStateRegistryOwner {
 
     private fun captureScreenshot() {
         isButtonVisibleState.value = false
-        val (resultCode, dataIntent) = MediaProjectionPermissionStore.load(this)
-            ?: (Int.MIN_VALUE to null)
-        if (resultCode == Int.MIN_VALUE || dataIntent == null) {
-            // No valid consent (fresh install handoff, reboot, or stale token).
-            // The trampoline hosts the consent dialog over the user's current
-            // app, then resumes this pending capture with START_AND_CAPTURE.
-            logger.INFO("No valid capture consent, launching ConsentRequestActivity")
-            isButtonVisibleState.value = true
-            val reconsent = Intent(this, ConsentRequestActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK
-            }
-            startActivity(reconsent)
-            return
-        }
         logger.INFO("Requesting screenshot capture")
-        logger.DEBUG("$resultCode - $dataIntent")
-        val intent = Intent(this@OverlayService, ScreenshotServiceRework::class.java).also {
-            it.action = "CAPTURE_SCREENSHOT"
-            it.putExtra("resultCode", resultCode)
-            it.putExtra("data", dataIntent)
-        }
-        startService(intent)
-        scope.launch {
-            // Act as overlay trigger after screenshot is ready
-            ScreenshotStore.latestScreenshot
-                .filterNotNull()
-                .first()
-            val intent = Intent(this@OverlayService, OverlayHostActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+        // Drop the previous frame first: the await below must resolve on the
+        // frame this tap produces, never on a leftover from an earlier capture.
+        ScreenshotStore.clear()
+        captureJob?.cancel()
+        captureJob = scope.launch {
+            // Stay pending across a consent round-trip: if no live projection
+            // session exists, ScreenshotServiceRework re-consents through the
+            // invisible ConsentRequestActivity and then resumes with
+            // START_AND_CAPTURE, so the frame arrives later than this tap.
+            val shot = withTimeoutOrNull(CAPTURE_TIMEOUT_MS) {
+                ScreenshotStore.latestScreenshot.filterNotNull().first()
             }
-            startActivity(intent)
+            if (shot == null) {
+                // Denied, revoked, or the dialog was dismissed: give the bubble
+                // back instead of leaving the user with no trigger on screen.
+                logger.WARNING("Capture timed out, restoring bubble")
+                isButtonVisibleState.value = true
+                return@launch
+            }
+            startActivity(Intent(this@OverlayService, OverlayHostActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+            })
+        }
+        // No resultCode/data here on purpose: a consent token is single use, so
+        // a stored one must never be replayed into getMediaProjection().
+        val intent = Intent(this@OverlayService, ScreenshotServiceRework::class.java).apply {
+            action = "CAPTURE_SCREENSHOT"
+        }
+        try {
+            ContextCompat.startForegroundService(this@OverlayService, intent)
+        } catch (e: Exception) {
+            logger.ERROR("Could not start capture service: ${e.message}")
+            captureJob?.cancel()
+            isButtonVisibleState.value = true
         }
     }
 
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     override fun onCreate() {
         super.onCreate()
-        registerReceiver(overlayBroadcastReceiver, IntentFilter().apply {
+        ContextCompat.registerReceiver(this, overlayBroadcastReceiver, IntentFilter().apply {
             addAction("SHUTDOWN_SERVICES")
             addAction("OVERLAY_DISMISSED")
-        }, RECEIVER_NOT_EXPORTED)
+            addAction("CAPTURE_CONSENT_DENIED")
+        }, ContextCompat.RECEIVER_NOT_EXPORTED)
         savedStateRegistryController.performRestore(null)
         startForegroundServiceWithNotification()
 
@@ -206,6 +222,8 @@ class OverlayService() : Service(), SavedStateRegistryOwner {
 
     override fun onDestroy() {
         isRunning.value = false
+        captureJob?.cancel()
+        scope.cancel()
         removeOverlay()
         if (::composeView.isInitialized) {
             windowManager.removeView(composeView)

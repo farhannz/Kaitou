@@ -1,10 +1,7 @@
 package com.farhannz.kaitou
 
 import android.Manifest
-import android.content.BroadcastReceiver
-import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -15,7 +12,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import com.farhannz.kaitou.helpers.Logger
 import com.farhannz.kaitou.presentation.components.KaitouApp
@@ -25,13 +21,6 @@ class MainActivity : ComponentActivity() {
 
     private val LOG_TAG = MainActivity::class.simpleName
     private val logger = Logger(LOG_TAG!!)
-
-    private var currentPermissionRequest: PermissionRequestState? = null
-
-    private data class PermissionRequestState(
-        val requestCapture: Boolean = false,
-        val timestamp: Long = System.currentTimeMillis()
-    )
 
     private val overlayPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -55,20 +44,18 @@ class MainActivity : ComponentActivity() {
         ContextCompat.startForegroundService(this, intent)
     }
 
-    //    This is for the reworked version of ScreenshotService
-    //    Requesting Permission with the intent of Starting Service
-    //    and caching the permission result via putExtra
+    //    Landing-page grant only: it establishes a capture session so the bubble
+    //    can capture. A capture requested from the bubble never comes through
+    //    here, because launching the consent dialog from this backgrounded
+    //    singleTask activity would pull the landing page to the front.
     private val screenshotPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
         if (result.resultCode == RESULT_OK && result.data != null) {
             logger.DEBUG("${result.resultCode} - ${result.data}")
             MediaProjectionPermissionStore.save(this, result.resultCode, result.data!!)
-            val actionRequest =
-                if (currentPermissionRequest?.requestCapture == true) "START_AND_CAPTURE" else "START_SERVICE"
-            logger.DEBUG(actionRequest)
             val intent = Intent(this, ScreenshotServiceRework::class.java).apply {
-                action = actionRequest
+                action = "START_SERVICE"
                 putExtra("resultCode", result.resultCode)
                 putExtra("data", result.data)
             }
@@ -78,11 +65,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun requestScreenShotPermission(requestCapture: Boolean = false) {
+    private fun requestScreenShotPermission() {
         val mediaProjectionManager =
             getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val intent = mediaProjectionManager.createScreenCaptureIntent()
-        currentPermissionRequest = PermissionRequestState(requestCapture = requestCapture)
         screenshotPermissionLauncher.launch(intent)
     }
 
@@ -101,25 +87,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private val screenshotPermissionReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            when (intent?.action) {
-                "REQUEST_SCREENSHOT_PERMISSION" -> {
-                    requestScreenShotPermission(requestCapture = true)
-                }
-            }
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.TIRAMISU)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        registerReceiver(
-            screenshotPermissionReceiver,
-            IntentFilter("REQUEST_SCREENSHOT_PERMISSION"),
-            RECEIVER_NOT_EXPORTED
-        )
         setContent {
             KaitouApp(
                 onGrantOverlay = { requestOverlayPermission() },
@@ -130,10 +100,5 @@ class MainActivity : ComponentActivity() {
                 onMinimize = { moveTaskToBack(true) }
             )
         }
-    }
-
-    override fun onDestroy() {
-        unregisterReceiver(screenshotPermissionReceiver)
-        super.onDestroy()
     }
 }

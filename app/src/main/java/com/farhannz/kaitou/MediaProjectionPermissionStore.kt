@@ -6,12 +6,16 @@ import android.provider.Settings
 import com.farhannz.kaitou.helpers.Logger
 
 /**
- * Persists the MediaProjection consent (resultCode + result data Intent).
+ * Remembers that the user granted screen capture (resultCode + result data
+ * Intent) so the landing page can show the permission as granted.
  *
- * The system offers no API to query whether a projection consent is still
- * valid, and on Android 14+ the consent is invalidated on every reboot.
- * So validity is tracked app-side: the consent is stored together with the
- * boot count at grant time, and treated as stale once the device reboots.
+ * The stored token is NOT replayable: on Android 14+ a consent token is single
+ * use, and feeding a consumed one back into getMediaProjection() either throws
+ * or makes the platform show its own re-grant dialog. So this store is only a
+ * "granted during this boot" record: a capture session is started exclusively
+ * from a consent that arrived with the intent, and a capture without a live
+ * session asks again through ConsentRequestActivity. The record is dropped
+ * when the platform or the user revokes capture, and after a reboot.
  */
 object MediaProjectionPermissionStore {
     private const val PREFS_FILE = "capture_consent"
@@ -51,10 +55,9 @@ object MediaProjectionPermissionStore {
     }
 
     /**
-     * Best-effort validity check. Note: even when this returns true, Android 14+
-     * may reject the token if the projection was stopped earlier in this boot
-     * (single-use per foreground service start). Callers must handle the
-     * SecurityException path by re-requesting consent.
+     * Whether the user granted capture since the last reboot and has not
+     * revoked it since. A true result does NOT mean a token can be reused:
+     * a capture without a live session re-asks for consent.
      */
     fun isValid(context: Context): Boolean = load(context) != null
 

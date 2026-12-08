@@ -44,7 +44,11 @@
         <service
             android:name=".OverlayService"
             android:exported="false"
-            android:foregroundServiceType="specialUse" />
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Persistent user-initiated floating OCR trigger that must render over other apps and outlive the activity; no other foreground service type covers an always-available overlay." />
+        </service>
         <service
             android:name=".ScreenshotServiceRework"
             android:exported="false"
